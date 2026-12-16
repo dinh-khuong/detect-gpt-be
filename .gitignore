@@ -8,5 +8,6 @@ answer*.json
 *.env
 *cpython-314.pyc
 
-# mô hình hồi quy của prob_mean (nhỏ, cần để chạy)
-!models/prob_mean_logreg.pkl
+# mô hình hồi quy của prob_mean, mỗi ngôn ngữ một file (nhỏ, cần để chạy)
+!models/prob_mean_logreg_vi.pkl
+!models/prob_mean_logreg_en.pkl

@@ -19,11 +19,15 @@ trước (không tính điểm phần ngữ cảnh), sau đó gộp lại:
     * score (0-100)  = P(AI | các đặc trưng trên) * 100 từ mô hình hồi quy logistic
     * ai_fraction    = tỉ lệ token nằm trong các đoạn bị đánh giá là AI
 
-Mô hình hồi quy logistic (models/prob_mean_logreg.pkl) là mô hình trong Colab
-Binoculars.ipynb (SimpleImputer -> StandardScaler -> LogisticRegression(C=0.3,
-class_weight="balanced"), đặc trưng perf_* và base_*), tạo bằng
-``python -m detectgptmodel.train_probmean_classifier``. Đổi đường dẫn bằng biến
-môi trường PROB_MEAN_CLASSIFIER.
+Có 2 mô hình hồi quy logistic, mỗi ngôn ngữ một mô hình (cùng kiến trúc với Colab
+Binoculars.ipynb: SimpleImputer -> StandardScaler -> LogisticRegression(C=0.3,
+class_weight="balanced"), đặc trưng perf_* và base_*):
+    * models/prob_mean_logreg_vi.pkl  (tiếng Việt)
+    * models/prob_mean_logreg_en.pkl  (tiếng Anh)
+tạo bằng ``python -m detectgptmodel.train_probmean_classifier --lang vi|en``.
+Ngôn ngữ được nhận theo tỉ lệ chữ cái có dấu tiếng Việt trong toàn văn bản
+(``detect_language``). Đổi đường dẫn bằng biến môi trường
+PROB_MEAN_CLASSIFIER_VI / PROB_MEAN_CLASSIFIER_EN.
 """
 
 from __future__ import annotations
@@ -47,9 +51,58 @@ DEFAULT_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
 # Mô hình hồi quy logistic phân loại theo prob_mean (xem docstring).
 PERF_KEYS = ("prob_mean", "nll_mean", "ppl")
 SUPPORTED_FEATURES = {f"perf_{k}" for k in PERF_KEYS} | {f"base_{k}" for k in BASE_FEATURES}
-DEFAULT_CLASSIFIER = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "prob_mean_logreg.pkl"
-)
+MODELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models")
+LANGS = ("vi", "en")
+
+# Chữ cái chỉ có trong tiếng Việt: bỏ các chữ có dấu cũng gặp trong từ mượn tiếng
+# Anh/Pháp (à á â è é ê ì í ò ó ô õ ù ú ã ý) để "café, résumé" không bị nhận nhầm.
+_VI_CHARS = re.compile(r"[ạảầấậẩẫăằắặẳẵẹẻẽềếệểễịỉĩọỏồốộổỗơờớợởỡụủũưừứựửữỳỵỷỹđ]", re.IGNORECASE)
+_LETTERS = re.compile(r"[^\W\d_]")
+# Văn bản tiếng Việt có khoảng 8-15% chữ cái thuộc nhóm trên; tiếng Anh là 0%.
+VI_CHAR_RATIO = 0.02
+
+
+def detect_language(text: str) -> str:
+    """'vi' nếu tỉ lệ chữ cái riêng của tiếng Việt >= VI_CHAR_RATIO, ngược lại 'en'."""
+    letters = len(_LETTERS.findall(text))
+    if not letters:
+        return "en"
+    return "vi" if len(_VI_CHARS.findall(text)) / letters >= VI_CHAR_RATIO else "en"
+
+
+@dataclass
+class Classifier:
+    lang: str
+    path: str
+    model: object
+    features: list[str]
+    cv_auc: float | None
+    uses_base: bool
+    threshold: float | None
+
+
+def _load_classifier(lang: str) -> Classifier:
+    path = os.environ.get(f"PROB_MEAN_CLASSIFIER_{lang.upper()}",
+                          os.path.join(MODELS_DIR, f"prob_mean_logreg_{lang}.pkl"))
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"Không tìm thấy mô hình hồi quy '{path}'. "
+            f"Chạy: python -m detectgptmodel.train_probmean_classifier --lang {lang} ..."
+        )
+    bundle = joblib.load(path)
+    model = bundle["model"]
+    # Tên cột trong CSV huấn luyện, vd ["perf_prob_mean", "perf_nll_mean", "perf_ppl"]
+    features: list[str] = bundle.get("features") or [bundle["feature"]]
+    unknown = [f for f in features if f not in SUPPORTED_FEATURES]
+    if unknown:
+        raise ValueError(f"Mô hình hồi quy {lang} dùng đặc trưng chưa hỗ trợ: {unknown}")
+    # Chỉ có ngưỡng 1 chiều khi mô hình dùng đúng 1 đặc trưng prob_mean
+    threshold = None
+    if features == ["perf_prob_mean"]:
+        scaler, clf = model[1], model[-1]
+        threshold = float(scaler.mean_[0] - clf.intercept_[0] * scaler.scale_[0] / clf.coef_[0, 0])
+    return Classifier(lang, path, model, features, bundle.get("cv_auc"),
+                      any(f.startswith("base_") for f in features), threshold)
 
 # Độ dài đoạn: dữ liệu huấn luyện có trung bình ~530-560 token / đoạn.
 DEFAULT_CHUNK_TOKENS = 512
@@ -88,7 +141,6 @@ class ProbMeanDetector:
     def __init__(
         self,
         model: str = DEFAULT_MODEL,
-        classifier_path: str | None = None,
         chunk_tokens: int | None = None,
         max_tokens: int | None = None,
         batch_size: int | None = None,
@@ -99,25 +151,9 @@ class ProbMeanDetector:
         self.device = tch.device(device or ("cuda" if tch.cuda.is_available() else "cpu"))
         print(f"Using device: {self.device}")
 
-        path = classifier_path or os.environ.get("PROB_MEAN_CLASSIFIER", DEFAULT_CLASSIFIER)
-        if not os.path.exists(path):
-            raise FileNotFoundError(
-                f"Không tìm thấy mô hình hồi quy '{path}'. Chạy: python -m detectgptmodel.train_probmean_classifier"
-            )
-        bundle = joblib.load(path)
-        self.classifier = bundle["model"]
-        # Tên cột trong CSV huấn luyện, vd ["perf_prob_mean", "perf_nll_mean", "perf_ppl"]
-        self.features: list[str] = bundle.get("features") or [bundle["feature"]]
-        unknown = [f for f in self.features if f not in SUPPORTED_FEATURES]
-        if unknown:
-            raise ValueError(f"Mô hình hồi quy dùng đặc trưng chưa hỗ trợ: {unknown}")
-        self.cv_auc = bundle.get("cv_auc")
-        self.uses_base = any(f.startswith("base_") for f in self.features)
-        # Chỉ có ngưỡng 1 chiều khi mô hình dùng đúng 1 đặc trưng prob_mean
-        self.threshold = None
-        if self.features == ["perf_prob_mean"]:
-            scaler, clf = self.classifier[1], self.classifier[-1]
-            self.threshold = float(scaler.mean_[0] - clf.intercept_[0] * scaler.scale_[0] / clf.coef_[0, 0])
+        self.classifiers = {lang: _load_classifier(lang) for lang in LANGS}
+        for c in self.classifiers.values():
+            print(f"classifier {c.lang}: {c.path} (CV AUC {c.cv_auc:.4f})")
         self.chunk_tokens = chunk_tokens or _env_int("PROB_MEAN_CHUNK_TOKENS", DEFAULT_CHUNK_TOKENS)
         self.max_tokens = max_tokens or _env_int("PROB_MEAN_MAX_TOKENS", DEFAULT_MAX_TOKENS)
         self.context_tokens = _env_int("PROB_MEAN_CONTEXT_TOKENS", DEFAULT_CONTEXT_TOKENS)
@@ -205,12 +241,15 @@ class ProbMeanDetector:
             "ppl": math.exp(nll_mean),
         }
 
-    def _score(self, feats: dict[str, float], base: dict[str, float]) -> float:
-        x = np.array([[feats[f[5:]] if f.startswith("perf_") else base[f[5:]] for f in self.features]])
-        return float(self.classifier.predict_proba(x)[0, 1]) * 100.0
+    @staticmethod
+    def _score(clf: Classifier, feats: dict[str, float], base: dict[str, float]) -> float:
+        x = np.array([[feats[f[5:]] if f.startswith("perf_") else base[f[5:]] for f in clf.features]])
+        return float(clf.model.predict_proba(x)[0, 1]) * 100.0
 
     def predict(self, text: str) -> dict:
         text = text.strip()
+        lang = detect_language(text)
+        clf = self.classifiers[lang]
         ids, offsets = self._tokenize(text)
         truncated = False
         if len(ids) > self.max_tokens:
@@ -231,8 +270,8 @@ class ProbMeanDetector:
             if p.numel() == 0:
                 continue
             feats = self._features(p)
-            base = base_features(text[c.char_start : c.char_end]) if self.uses_base else {}
-            score = self._score(feats, base)
+            base = base_features(text[c.char_start : c.char_end]) if clf.uses_base else {}
+            score = self._score(clf, feats, base)
             total_probs.append(p)
             chunk_results.append({
                 "index": c.index,
@@ -253,7 +292,7 @@ class ProbMeanDetector:
         # Đặc trưng cũ phụ thuộc độ dài (ttr, sentence_std...) -> lấy trung bình theo
         # số token của các đoạn, để giữ cùng thang với dữ liệu huấn luyện (~300-600 token)
         base = {}
-        if self.uses_base:
+        if clf.uses_base:
             w = np.array([r["n_tokens"] for r in chunk_results], dtype=float)
             base = {k: float(np.average([r["base"][k] for r in chunk_results], weights=w)) for k in BASE_FEATURES}
         all_probs = all_ll.exp()
@@ -270,13 +309,15 @@ class ProbMeanDetector:
         return {
             "method": self.name,
             "model": self.model_name,
-            "score": self._score(feats, base),
+            "lang": lang,
+            "classifier": os.path.basename(clf.path),
+            "score": self._score(clf, feats, base),
             **feats,
             "base": base,
             "prob_std": float(all_probs.std()) if all_probs.numel() > 1 else 0.0,
-            "threshold": self.threshold,
-            "features": self.features,
-            "cv_auc": self.cv_auc,
+            "threshold": clf.threshold,
+            "features": clf.features,
+            "cv_auc": clf.cv_auc,
             "n_tokens": n_tokens,
             "n_chunks": len(chunk_results),
             "ai_fraction": ai_tokens / n_scored if n_scored else 0.0,

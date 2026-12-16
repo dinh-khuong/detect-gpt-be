@@ -12,13 +12,20 @@ thí nghiệm "Human vs cả hai". Đặc trưng mặc định:
       (đọc từ file base_<tên CSV> cùng thư mục, tạo bằng build_base_features)
 Mô hình cuối được fit trên toàn bộ dữ liệu.
 
+Mỗi ngôn ngữ có một mô hình riêng (detector tự nhận ngôn ngữ của văn bản để chọn).
 Chạy (từ thư mục detect-gpt-be, sau khi đã chạy build_base_features):
 
-    python -m detectgptmodel.train_probmean_classifier \\
+    # tiếng Việt
+    python -m detectgptmodel.train_probmean_classifier --lang vi \\
         --human ../data/scores.csv \\
         --ai ../data/scores_ai.csv ../data/ai_high_pll_scores.csv
 
-Kết quả: models/prob_mean_logreg.pkl (pipeline sklearn, nạp bằng joblib).
+    # tiếng Anh
+    python -m detectgptmodel.train_probmean_classifier --lang en \\
+        --human ../data/en_human_xsum_scores.csv \\
+        --ai ../data/en_ai_dolly_scores.csv
+
+Kết quả: models/prob_mean_logreg_<lang>.pkl (pipeline sklearn, nạp bằng joblib).
 """
 
 from __future__ import annotations
@@ -52,7 +59,7 @@ def load_csv(path: str, feats: list[str]) -> pd.DataFrame:
             raise ValueError(f"{p.name}: số dòng khác file base_{p.name}")
         df = pd.concat([df.reset_index(drop=True), base], axis=1)
     return df[feats]
-DEFAULT_OUT = Path(__file__).resolve().parent.parent / "models" / "prob_mean_logreg.pkl"
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 
 
 def make_model(C: float = 0.3):
@@ -63,13 +70,15 @@ def make_model(C: float = 0.3):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--lang", choices=["vi", "en"], required=True, help="ngôn ngữ của dữ liệu")
     ap.add_argument("--human", nargs="+", required=True, help="CSV văn bản người viết (nhãn 0)")
     ap.add_argument("--ai", nargs="+", required=True, help="CSV văn bản AI (nhãn 1)")
     ap.add_argument("--features", nargs="+", default=DEFAULT_FEATURES,
                     help="cột đặc trưng (perf_prob_mean, perf_nll_mean, perf_ppl, base_*)")
     ap.add_argument("--C", type=float, default=0.3)
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--out", type=Path, help="mặc định models/prob_mean_logreg_<lang>.pkl")
     args = ap.parse_args()
+    args.out = args.out or MODELS_DIR / f"prob_mean_logreg_{args.lang}.pkl"
 
     feats = args.features
     parts = [load_csv(f, feats).assign(y_ai=0) for f in args.human]
@@ -94,7 +103,8 @@ def main() -> None:
           "intercept:", round(float(model[-1].intercept_[0]), 4))
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"model": model, "features": feats, "C": args.C,
+    joblib.dump({"model": model, "features": feats, "C": args.C, "lang": args.lang,
+                 "data": [Path(f).name for f in args.human + args.ai],
                  "cv_auc": float(np.mean(aucs)), "cv_acc": float(np.mean(accs))}, args.out)
     print(f"Đã lưu: {args.out}")
 

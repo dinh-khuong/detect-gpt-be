@@ -1,19 +1,27 @@
-"""Tính đặc trưng cũ (base_*) cho 3 tập dữ liệu huấn luyện của prob_mean.
+"""Tính đặc trưng cũ (base_*) cho dữ liệu huấn luyện của prob_mean (tiếng Việt và tiếng Anh).
 
-Các file scores*.csv chỉ chứa đặc trưng, không chứa văn bản, nên script này dựng
-lại văn bản theo đúng các bước trong Colab Binoculars.ipynb (cùng seed, cùng cách
-cắt theo token của Qwen) và kiểm tra khớp từng dòng qua ``n_tokens`` và ``ttr``
-của CSV trước khi tính đặc trưng.
+Các file *scores*.csv chỉ chứa đặc trưng, không chứa văn bản, nên script này dựng
+lại văn bản theo đúng các bước trong Colab (cùng seed, cùng cách cắt theo token
+của Qwen) và kiểm tra khớp từng dòng với CSV trước khi tính đặc trưng.
 
+Tiếng Việt (Binoculars.ipynb), kiểm tra qua ``n_tokens`` và ``ttr``:
     human   : trieunh/Vietnamese_literature_VuTrongPhung (collections_chunked)
     ai      : trieunh/vietnamese.human.ai.news.sets (train), cắt theo độ dài người viết
     ai_high : "high prelexity.csv" (cột chunk)
 
-Chạy (từ detect-gpt-be, cần mạng để tải 2 dataset HF, không cần GPU):
+Tiếng Anh (colab/toi_uu_tieng_anh_1cell.py), kiểm tra qua ``n_tokens``:
+    human   : xsum_small.parquet (>= 100 từ, sample 600, seed 42)
+    ai      : dolly_response.parquet (Is AI, >= 100 từ, sample 600, seed 42)
+    Văn bản được cắt còn 600 token Qwen như lúc tính perf_* rồi mới tính base_*.
 
-    python -m detectgptmodel.build_base_features --data ../data --high "../high prelexity.csv"
+Chạy (từ detect-gpt-be, không cần GPU; tiếng Việt cần mạng để tải 2 dataset HF):
 
-Kết quả: base_scores.csv, base_scores_ai.csv, base_ai_high_pll_scores.csv trong --data.
+    python -m detectgptmodel.build_base_features --data ../data --lang vi --high "../high prelexity.csv"
+    python -m detectgptmodel.build_base_features --data ../data --lang en --en-src <thư mục chứa 2 parquet>
+
+Kết quả trong --data:
+    vi: base_scores.csv, base_scores_ai.csv, base_ai_high_pll_scores.csv
+    en: base_en_human_xsum_scores.csv, base_en_ai_dolly_scores.csv
 """
 
 from __future__ import annotations
@@ -70,24 +78,58 @@ def rebuild_texts(tok, high_csv: str) -> dict[str, list[str]]:
     }
 
 
+EN_N = 600            # số mẫu mỗi bên (giống colab)
+EN_MAX_TOKENS = 600   # perf_* tiếng Anh được tính trên 600 token Qwen đầu tiên
+
+
+def rebuild_texts_en(tok, src: Path) -> dict[str, list[str]]:
+    def nwords(s):
+        return s.str.split().str.len()
+
+    def head_tokens(text):
+        enc = tok(text, truncation=True, max_length=EN_MAX_TOKENS, return_offsets_mapping=True)
+        return text[: enc.offset_mapping[-1][1]]
+
+    xsum = pd.read_parquet(src / "xsum_small.parquet")
+    xsum = xsum[nwords(xsum["text"]) >= 100].sample(min(EN_N, len(xsum)), random_state=SEED)
+    dolly = pd.read_parquet(src / "dolly_response.parquet")
+    dolly = dolly[dolly["Is AI"] & (nwords(dolly["text"]) >= 100)].sample(EN_N, random_state=SEED)
+    return {
+        "en_human_xsum_scores.csv": [head_tokens(t) for t in xsum["text"]],
+        "en_ai_dolly_scores.csv": [head_tokens(t) for t in dolly["text"]],
+    }
+
+
 def verify(tok, texts: list[str], ref: pd.DataFrame, name: str) -> None:
-    """So n_tokens và ttr (token Qwen, như _lexical_feats) với CSV gốc."""
+    """So n_tokens (và ttr nếu CSV có) theo token Qwen với CSV gốc."""
     assert len(texts) == len(ref), f"{name}: {len(texts)} văn bản nhưng CSV có {len(ref)} dòng"
+    has_ttr = "ttr" in ref.columns
     for i, t in enumerate(texts):
         ids = tok(t, truncation=True, max_length=4096).input_ids
-        if len(ids) != ref["n_tokens"][i] or abs(len(set(ids)) / len(ids) - ref["ttr"][i]) > 1e-9:
+        if len(ids) != ref["n_tokens"][i] or (has_ttr and abs(len(set(ids)) / len(ids) - ref["ttr"][i]) > 1e-9):
             raise ValueError(f"{name}: dòng {i} không khớp CSV gốc")
     print(f"{name}: {len(texts)} dòng khớp CSV gốc")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", type=Path, required=True, help="thư mục chứa scores*.csv")
-    ap.add_argument("--high", required=True, help='đường dẫn "high prelexity.csv"')
+    ap.add_argument("--data", type=Path, required=True, help="thư mục chứa *scores*.csv")
+    ap.add_argument("--lang", choices=["vi", "en", "all"], default="all")
+    ap.add_argument("--high", help='đường dẫn "high prelexity.csv" (tiếng Việt)')
+    ap.add_argument("--en-src", type=Path, help="thư mục chứa xsum_small.parquet và dolly_response.parquet")
     args = ap.parse_args()
+    if args.lang in ("vi", "all") and not args.high:
+        ap.error("--lang vi cần --high")
+    if args.lang in ("en", "all") and not args.en_src:
+        ap.error("--lang en cần --en-src")
 
     tok = AutoTokenizer.from_pretrained(QWEN)
-    for name, texts in rebuild_texts(tok, args.high).items():
+    sets: dict[str, list[str]] = {}
+    if args.lang in ("vi", "all"):
+        sets.update(rebuild_texts(tok, args.high))
+    if args.lang in ("en", "all"):
+        sets.update(rebuild_texts_en(tok, args.en_src))
+    for name, texts in sets.items():
         verify(tok, texts, pd.read_csv(args.data / name), name)
         feats = pd.DataFrame([base_features(t) for t in texts]).add_prefix("base_")
         feats.insert(0, "idx", range(len(texts)))
