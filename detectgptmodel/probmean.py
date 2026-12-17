@@ -14,8 +14,9 @@ trước (không tính điểm phần ngữ cảnh), sau đó gộp lại:
     * prob_mean tổng = trung bình theo số token của các đoạn
     * nll_mean       = -mean_t log p(x_t | x_<t)   (cross-entropy)
     * ppl            = exp(nll_mean)               (perplexity)
-    * base_*         = 7 đặc trưng của mô hình cũ (ttr, punct, sentence_std, polarity,
-                       subjectivity, flesch, gunning_fog) — xem text_features.py
+    * base_*         = các đặc trưng văn bản của mô hình cũ mà mô hình hồi quy dùng
+                       (ttr, sentence_std, polarity, subjectivity, flesch, gunning_fog;
+                       punct = tỉ lệ dấu '-' đã bỏ) — xem text_features.py
     * score (0-100)  = P(AI | các đặc trưng trên) * 100 từ mô hình hồi quy logistic
     * ai_fraction    = tỉ lệ token nằm trong các đoạn bị đánh giá là AI
 
@@ -77,7 +78,8 @@ class Classifier:
     model: object
     features: list[str]
     cv_auc: float | None
-    uses_base: bool
+    # đặc trưng base_* mô hình dùng (không có tiền tố), vd ["ttr", "flesch"]; chỉ trả về những cái này
+    base_keys: list[str]
     threshold: float | None
 
 
@@ -102,7 +104,7 @@ def _load_classifier(lang: str) -> Classifier:
         scaler, clf = model[1], model[-1]
         threshold = float(scaler.mean_[0] - clf.intercept_[0] * scaler.scale_[0] / clf.coef_[0, 0])
     return Classifier(lang, path, model, features, bundle.get("cv_auc"),
-                      any(f.startswith("base_") for f in features), threshold)
+                      [f[5:] for f in features if f.startswith("base_")], threshold)
 
 # Độ dài đoạn: dữ liệu huấn luyện có trung bình ~530-560 token / đoạn.
 DEFAULT_CHUNK_TOKENS = 512
@@ -273,7 +275,10 @@ class ProbMeanDetector:
             if p.numel() == 0:
                 continue
             feats = self._features(p)
-            base = base_features(text[c.char_start : c.char_end]) if clf.uses_base else {}
+            base = {}
+            if clf.base_keys:
+                allb = base_features(text[c.char_start : c.char_end])
+                base = {k: allb[k] for k in clf.base_keys}
             score = self._score(clf, feats, base)
             total_probs.append(p)
             chunk_results.append({
@@ -295,9 +300,9 @@ class ProbMeanDetector:
         # Đặc trưng cũ phụ thuộc độ dài (ttr, sentence_std...) -> lấy trung bình theo
         # số token của các đoạn, để giữ cùng thang với dữ liệu huấn luyện (~300-600 token)
         base = {}
-        if clf.uses_base:
+        if clf.base_keys:
             w = np.array([r["n_tokens"] for r in chunk_results], dtype=float)
-            base = {k: float(np.average([r["base"][k] for r in chunk_results], weights=w)) for k in BASE_FEATURES}
+            base = {k: float(np.average([r["base"][k] for r in chunk_results], weights=w)) for k in clf.base_keys}
         all_probs = all_ll.exp()
         n_scored = sum(r["n_tokens"] for r in chunk_results)
         ai_tokens = sum(r["n_tokens"] for r in chunk_results if r["is_ai"])

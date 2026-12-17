@@ -7,9 +7,10 @@ Tái hiện đúng mô hình trong Colab ``Binoculars.ipynb`` (cell "PHÂN TÍCH
 
 thí nghiệm "Human vs cả hai". Đặc trưng mặc định:
     * perf_prob_mean (top 1 trong Colab), perf_nll_mean (mean NLL), perf_ppl (perplexity)
-    * 7 đặc trưng của mô hình cũ: base_ttr, base_punct, base_sentence_std,
-      base_polarity, base_subjectivity, base_flesch, base_gunning_fog
-      (đọc từ file base_<tên CSV> cùng thư mục, tạo bằng build_base_features)
+    * 6 đặc trưng của mô hình cũ: base_ttr, base_sentence_std, base_polarity,
+      base_subjectivity, base_flesch, base_gunning_fog
+      (đọc từ file base_<tên CSV> cùng thư mục, tạo bằng build_base_features).
+      base_punct (tỉ lệ dấu '-') vẫn có trong CSV nhưng không dùng mặc định.
 Mô hình cuối được fit trên toàn bộ dữ liệu.
 
 Mỗi ngôn ngữ có một mô hình riêng (detector tự nhận ngôn ngữ của văn bản để chọn).
@@ -46,7 +47,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 PERF_FEATURES = ["perf_prob_mean", "perf_nll_mean", "perf_ppl"]
-BASE_FEATURES = ["base_ttr", "base_punct", "base_sentence_std", "base_polarity",
+BASE_FEATURES = ["base_ttr", "base_sentence_std", "base_polarity",
                  "base_subjectivity", "base_flesch", "base_gunning_fog"]
 DEFAULT_FEATURES = PERF_FEATURES + BASE_FEATURES
 
