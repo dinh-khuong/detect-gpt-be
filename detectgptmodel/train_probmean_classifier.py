@@ -15,9 +15,11 @@ Mô hình cuối được fit trên toàn bộ dữ liệu.
 Mỗi ngôn ngữ có một mô hình riêng (detector tự nhận ngôn ngữ của văn bản để chọn).
 Chạy (từ thư mục detect-gpt-be, sau khi đã chạy build_base_features):
 
-    # tiếng Việt
+    # tiếng Việt: người viết = văn Vũ Trọng Phụng + tin tức người viết
+    # (vi_human_news_scores.csv từ colab/toi_uu_tieng_viet.py; thiếu tin tức thì mô hình
+    # học "văn chương vs tin tức" và chấm gần hết tin tức người viết là AI)
     python -m detectgptmodel.train_probmean_classifier --lang vi \\
-        --human ../data/scores.csv \\
+        --human ../data/scores.csv ../data/vi_human_news_scores.csv \\
         --ai ../data/scores_ai.csv ../data/ai_high_pll_scores.csv
 
     # tiếng Anh

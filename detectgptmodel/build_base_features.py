@@ -19,9 +19,14 @@ Chạy (từ detect-gpt-be, không cần GPU; tiếng Việt cần mạng để 
     python -m detectgptmodel.build_base_features --data ../data --lang vi --high "../high prelexity.csv"
     python -m detectgptmodel.build_base_features --data ../data --lang en --en-src <thư mục chứa 2 parquet>
 
+Tiếng Việt, người viết thể loại tin tức (colab/toi_uu_tieng_viet.py, CSV đã có cột content):
+
+    python -m detectgptmodel.build_base_features --data ../data --content vi_human_news_scores.csv
+
 Kết quả trong --data:
     vi: base_scores.csv, base_scores_ai.csv, base_ai_high_pll_scores.csv
     en: base_en_human_xsum_scores.csv, base_en_ai_dolly_scores.csv
+    --content X.csv: base_X.csv
 """
 
 from __future__ import annotations
@@ -114,17 +119,24 @@ def verify(tok, texts: list[str], ref: pd.DataFrame, name: str) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, required=True, help="thư mục chứa *scores*.csv")
-    ap.add_argument("--lang", choices=["vi", "en", "all"], default="all")
+    ap.add_argument("--lang", choices=["vi", "en", "all"],
+                    help="dựng lại văn bản cho bộ dữ liệu cũ (mặc định all nếu không có --content)")
     ap.add_argument("--high", help='đường dẫn "high prelexity.csv" (tiếng Việt)')
     ap.add_argument("--en-src", type=Path, help="thư mục chứa xsum_small.parquet và dolly_response.parquet")
+    ap.add_argument("--content", nargs="+", default=[],
+                    help="tên CSV trong --data đã có cột content (vd vi_human_news_scores.csv từ "
+                         "colab/toi_uu_tieng_viet.py): tính base_* thẳng từ cột đó")
     args = ap.parse_args()
+    if args.lang is None and not args.content:
+        args.lang = "all"
     if args.lang in ("vi", "all") and not args.high:
         ap.error("--lang vi cần --high")
     if args.lang in ("en", "all") and not args.en_src:
         ap.error("--lang en cần --en-src")
 
     tok = AutoTokenizer.from_pretrained(QWEN)
-    sets: dict[str, list[str]] = {}
+    sets: dict[str, list[str]] = {name: list(pd.read_csv(args.data / name)["content"].astype(str))
+                                  for name in args.content}
     if args.lang in ("vi", "all"):
         sets.update(rebuild_texts(tok, args.high))
     if args.lang in ("en", "all"):
