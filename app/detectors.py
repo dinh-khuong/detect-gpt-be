@@ -1,6 +1,8 @@
 """Quản lý các phương pháp phát hiện AI.
 
 * ``prob_mean`` (mặc định): Qwen2.5-1.5B-Instruct + prob_mean, hỗ trợ văn bản dài.
+* ``prob_mean_perf``    : cùng mô hình Qwen nhưng chỉ dùng prob_mean, nll_mean, ppl
+                         (không dùng đặc trưng văn bản base_*).
 * ``fastgpt``  (cũ)       : roberta-large-mnli + Fast-DetectGPT + bộ phân loại
                              models/model_gradient.pkl (giữ nguyên như trước).
 
@@ -24,6 +26,20 @@ def _load_prob_mean():
     return ProbMeanDetector(model=os.environ.get("PROB_MEAN_MODEL", DEFAULT_MODEL))
 
 
+class _ProbMeanVariant:
+    """Dùng chung ProbMeanDetector (một bản Qwen trong RAM) với bộ hồi quy khác."""
+
+    def __init__(self, detector, variant: str) -> None:
+        self.detector, self.variant = detector, variant
+
+    def predict(self, text: str) -> dict:
+        return self.detector.predict(text, variant=self.variant)
+
+
+def _load_prob_mean_perf():
+    return _ProbMeanVariant(get_detector("prob_mean"), "perf")
+
+
 def _load_fastgpt():
     from detectgptmodel.fastgpt import GPTChecker
     return GPTChecker(model="roberta-large-mnli")
@@ -36,6 +52,12 @@ METHODS: dict[str, dict[str, Any]] = {
         "loader": _load_prob_mean,
         "long_text": True,
     },
+    "prob_mean_perf": {
+        "label": "Prob-Mean, chỉ đặc trưng LLM",
+        "description": "Chỉ dùng prob_mean, NLL và perplexity từ Qwen2.5-1.5B-Instruct; bỏ các đặc trưng văn bản (TTR, Flesch...).",
+        "loader": _load_prob_mean_perf,
+        "long_text": True,
+    },
     "fastgpt": {
         "label": "Fast-DetectGPT (RoBERTa)",
         "description": "Phương pháp cũ: Fast-DetectGPT trên roberta-large-mnli + bộ phân loại.",
@@ -45,7 +67,7 @@ METHODS: dict[str, dict[str, Any]] = {
 }
 
 _instances: dict[str, Any] = {}
-_lock = threading.Lock()
+_lock = threading.RLock()  # reentrant: prob_mean_perf nạp prob_mean bên trong
 
 
 def get_detector(method: str):

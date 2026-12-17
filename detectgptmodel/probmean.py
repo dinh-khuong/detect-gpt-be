@@ -54,6 +54,12 @@ PERF_KEYS = ("prob_mean", "nll_mean", "ppl")
 SUPPORTED_FEATURES = {f"perf_{k}" for k in PERF_KEYS} | {f"base_{k}" for k in BASE_FEATURES}
 MODELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models")
 LANGS = ("vi", "en")
+# Bộ mô hình hồi quy: "full" = perf_* + base_* (mặc định); "perf" = chỉ perf_*
+# (prob_mean, nll_mean, ppl - các đặc trưng lấy từ LLM, không dùng đặc trưng văn bản).
+VARIANTS = {
+    "full": "prob_mean_logreg_{lang}.pkl",
+    "perf": "prob_mean_perf_logreg_{lang}.pkl",
+}
 
 # Chữ cái chỉ có trong tiếng Việt: bỏ các chữ có dấu cũng gặp trong từ mượn tiếng
 # Anh/Pháp (à á â è é ê ì í ò ó ô õ ù ú ã ý) để "café, résumé" không bị nhận nhầm.
@@ -83,9 +89,9 @@ class Classifier:
     threshold: float | None
 
 
-def _load_classifier(lang: str) -> Classifier:
-    path = os.environ.get(f"PROB_MEAN_CLASSIFIER_{lang.upper()}",
-                          os.path.join(MODELS_DIR, f"prob_mean_logreg_{lang}.pkl"))
+def _load_classifier(lang: str, variant: str = "full") -> Classifier:
+    env = f"PROB_MEAN_CLASSIFIER_{lang.upper()}" + ("" if variant == "full" else f"_{variant.upper()}")
+    path = os.environ.get(env, os.path.join(MODELS_DIR, VARIANTS[variant].format(lang=lang)))
     if not os.path.exists(path):
         raise FileNotFoundError(
             f"Không tìm thấy mô hình hồi quy '{path}'. "
@@ -153,9 +159,11 @@ class ProbMeanDetector:
         self.device = tch.device(device or ("cuda" if tch.cuda.is_available() else "cpu"))
         print(f"Using device: {self.device}")
 
-        self.classifiers = {lang: _load_classifier(lang) for lang in LANGS}
-        for c in self.classifiers.values():
-            print(f"classifier {c.lang}: {c.path} (CV AUC {c.cv_auc:.4f})")
+        # classifiers[variant][lang]
+        self.classifiers = {v: {lang: _load_classifier(lang, v) for lang in LANGS} for v in VARIANTS}
+        for v, by_lang in self.classifiers.items():
+            for c in by_lang.values():
+                print(f"classifier {v}/{c.lang}: {c.path} (CV AUC {c.cv_auc:.4f})")
         self.chunk_tokens = chunk_tokens or _env_int("PROB_MEAN_CHUNK_TOKENS", DEFAULT_CHUNK_TOKENS)
         self.max_tokens = max_tokens or _env_int("PROB_MEAN_MAX_TOKENS", DEFAULT_MAX_TOKENS)
         self.context_tokens = _env_int("PROB_MEAN_CONTEXT_TOKENS", DEFAULT_CONTEXT_TOKENS)
@@ -251,10 +259,13 @@ class ProbMeanDetector:
         x = np.array([[feats[f[5:]] if f.startswith("perf_") else base[f[5:]] for f in clf.features]])
         return float(clf.model.predict_proba(x)[0, 1]) * 100.0
 
-    def predict(self, text: str) -> dict:
+    def predict(self, text: str, variant: str = "full") -> dict:
+        """variant: "full" (perf_* + base_*) hoặc "perf" (chỉ đặc trưng từ LLM)."""
+        if variant not in VARIANTS:
+            raise ValueError(f"variant không hợp lệ: {variant!r} (chọn {list(VARIANTS)})")
         text = text.strip()
         lang = detect_language(text)
-        clf = self.classifiers[lang]
+        clf = self.classifiers[variant][lang]
         ids, offsets = self._tokenize(text)
         truncated = False
         if len(ids) > self.max_tokens:
@@ -315,7 +326,8 @@ class ProbMeanDetector:
             warnings.append(f"Văn bản quá dài, chỉ phân tích {self.max_tokens} token đầu tiên.")
 
         return {
-            "method": self.name,
+            "method": self.name if variant == "full" else f"{self.name}_{variant}",
+            "variant": variant,
             "model": self.model_name,
             "lang": lang,
             "classifier": os.path.basename(clf.path),
