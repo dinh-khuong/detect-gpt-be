@@ -163,6 +163,9 @@ class ProbMeanDetector:
         self.tokenizer = AutoTokenizer.from_pretrained(model)
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
+        # GPU: bfloat16 (giống dtype "auto" lúc trích đặc trưng huấn luyện trong Colab).
+        # CPU: float32 (~6 GB RAM) vì bf16 trên CPU chậm gần gấp đôi; điểm gần như không đổi.
+        # Logits luôn được đổi sang float32 trước log_softmax (xem _token_logprobs).
         dtype = tch.bfloat16 if self.device.type == "cuda" else tch.float32
         self.model = AutoModelForCausalLM.from_pretrained(model, dtype=dtype)
         self.model.to(self.device)
